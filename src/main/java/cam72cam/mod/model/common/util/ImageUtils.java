@@ -36,7 +36,8 @@ public class ImageUtils {
         // Standard ARGB images expose their backing int[] directly; read it without copy.
         int[] pixels;
         DataBuffer buffer = image.getRaster().getDataBuffer();
-        if (image.getType() == BufferedImage.TYPE_INT_ARGB && buffer instanceof DataBufferInt) {
+        if ((image.getType() == BufferedImage.TYPE_INT_ARGB || image.getType() == BufferedImage.TYPE_INT_RGB)
+                && buffer instanceof DataBufferInt) {
             pixels = ((DataBufferInt) buffer).getData();
         } else {
             pixels = new int[width * height];
