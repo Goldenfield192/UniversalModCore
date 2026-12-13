@@ -227,6 +227,7 @@ public class ClientEvents {
 
         @SubscribeEvent
         public static void onRenderMouseover(RenderHighlightEvent.Block event) {
+            // TODO 1.21.8 So we still need applying them?
             RenderType.cutout().setupRenderState();
             // TODO 1.15+ do we need to set lightmap coords here?
             RENDER_MOUSEOVER.execute(x -> x.accept(event));

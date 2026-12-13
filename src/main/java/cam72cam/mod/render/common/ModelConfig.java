@@ -60,19 +60,20 @@ public class ModelConfig {
     }
 
     public void apply(RenderState state, Model model) {
-        Texture albedo = pickLodSheet(model.getTextures(), defTex);
+        boolean synchronous = waitForRightTexLoad || state.getStage().insideGui();
+        Texture albedo = pickLodSheet(model.getTextures(), defTex, synchronous);
         state.texture(albedo != null ? albedo : defTex.synchronous(true));
 
-        Texture spec = model.hasSpecular ? pickLodSheet(model.getSpeculars(), defSpecTex) : null;
+        Texture spec = model.hasSpecular ? pickLodSheet(model.getSpeculars(), defSpecTex, synchronous) : null;
         state.specular(spec != null ? spec : defSpecTex.synchronous(true));
 
-        Texture norm = model.hasNormal ? pickLodSheet(model.getNormals(), defNormTex) : null;
+        Texture norm = model.hasNormal ? pickLodSheet(model.getNormals(), defNormTex, synchronous) : null;
         state.normals(norm != null ? norm : defNormTex.synchronous(true));
 
         state.smooth_shading(model.isSmoothShading);
     }
 
-    private Texture pickLodSheet(Map<String, NavigableMap<Integer, OBJTextureSheet>> variants, OBJTextureSheet fallback) {
+    private Texture pickLodSheet(Map<String, NavigableMap<Integer, OBJTextureSheet>> variants, OBJTextureSheet fallback, boolean synchronous) {
         NavigableMap<Integer, OBJTextureSheet> map = variants.get(variant);
         NavigableMap<Integer, OBJTextureSheet> lodMap = map != null ? map : variants.get("");
         if (lodMap == null || lodMap.isEmpty()) {
@@ -87,7 +88,7 @@ public class ModelConfig {
             tex = (entry != null ? entry : lodMap.lastEntry()).getValue();
         }
 
-        if (waitForRightTexLoad) {
+        if (synchronous) {
             return tex.synchronous(true);
         }
 

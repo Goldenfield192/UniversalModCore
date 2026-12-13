@@ -1,11 +1,8 @@
 package cam72cam.mod.mixin.feat.iris_pbr;
 
-import cam72cam.mod.render.opengl.RenderContext;
-import cam72cam.mod.render.opengl.RenderState;
-import cam72cam.mod.render.opengl.Texture;
+import cam72cam.mod.render.opengl.PBRTextures;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import net.irisshaders.iris.mixinterface.GpuTextureInterface;
-import net.irisshaders.iris.pbr.texture.PBRTextureManager;
 import net.irisshaders.iris.pipeline.IrisRenderingPipeline;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -27,27 +24,19 @@ public class MixinNewWorldRenderingPipeline {
     @Shadow
     private int currentSpecularTexture;
 
-    @Shadow
-    private boolean shouldBindPBR;
-
-    @Shadow
-    private boolean isRenderingWorld;
-
-    @Inject(method = "onSetShaderTexture", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "onSetShaderTexture", at = @At(value = "INVOKE", target = "Lnet/irisshaders/iris/pbr/texture/PBRTextureManager;notifyPBRTexturesChanged()V"))
     public void onSetPBRTex(GpuTextureView id, CallbackInfo ci) {
-        if (this.shouldBindPBR && this.isRenderingWorld) {
-            if (RenderContext.currentState.get() != null) {
-                RenderState state = RenderContext.currentState.get();
-                if (state.getNormals() != Texture.NO_TEXTURE && state.getNormals() != null && !state.getNormals().getTexView().isClosed()) {
-                    currentNormalTexture = ((GpuTextureInterface) state.getNormals().getTexView().texture()).iris$getGlId();
-                }
-                if (state.getSpecular() != Texture.NO_TEXTURE && state.getSpecular() != null && !state.getSpecular().getTexView().isClosed()) {
-                    currentSpecularTexture = ((GpuTextureInterface) state.getSpecular().getTexView().texture()).iris$getGlId();
-                }
-
-                PBRTextureManager.notifyPBRTexturesChanged();
-                ci.cancel();
+        PBRTextures textures = PBRTextures.forAlbedo(id);
+        if (textures != null) {
+            GpuTextureView norm = textures.normals();
+            if (norm != null && !norm.isClosed()) {
+                currentNormalTexture = ((GpuTextureInterface) norm.texture()).iris$getGlId();
+            }
+            GpuTextureView spec = textures.specular();
+            if (spec != null && !spec.isClosed()) {
+                currentSpecularTexture = ((GpuTextureInterface) spec.texture()).iris$getGlId();
             }
         }
     }
+
 }

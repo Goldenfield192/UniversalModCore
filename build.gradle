@@ -148,6 +148,39 @@ repositories {
 }
 
 var mappingsAttribute = Attribute.of("net.minecraft.mappings", String.class)
+repositories {
+    maven { url = "https://teamopenindustry.cc/maven" }
+    flatDir {
+        dirs 'libs'
+    }
+}
+
+dependencies {
+    implementation 'trackapi:TrackAPI:1.21.8-neoforge-1.3'
+    implementation 'a:IR:a'
+}
+tasks.register("runWithRenderDoc", Exec) {
+    def javaExecTask = tasks.withType(JavaExec).named("runClient").get()
+    def javaHome = javaExecTask.javaLauncher.get().metadata.installationPath.asFile.absolutePath
+
+    commandLine = [
+            "C:\\Program Files\\RenderDoc\\renderdoccmd.exe",
+            "capture",
+            "--opt-hook-children",
+            "--wait-for-exit",
+            "--working-dir",
+            ".",
+            "$javaHome/bin/java.exe",
+            "-Xmx64m",
+            "-Xms64m",
+            "-Dorg.gradle.appname=gradlew",
+            "-Dorg.gradle.java.home=$javaHome",
+            "-classpath",
+            "gradle/wrapper/gradle-wrapper.jar",
+            "org.gradle.wrapper.GradleWrapperMain",
+            "runClient"
+    ]
+}
 
 dependencies {
     attributesSchema {

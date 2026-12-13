@@ -4,99 +4,215 @@ import cam72cam.mod.event.ClientEvents;
 import cam72cam.mod.model.obj.VertexBuffer;
 import cam72cam.mod.render.ShaderHelper;
 import cam72cam.mod.util.With;
-import com.mojang.blaze3d.opengl.GlStateManager;
-import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.google.common.collect.Range;
+import com.google.common.collect.TreeRangeMap;
+import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+import com.mojang.blaze3d.vertex.MeshData;
+import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormatElement;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.*;
-import org.lwjgl.BufferUtils;
-import org.lwjgl.opengl.GL32;
+import net.minecraft.client.renderer.texture.OverlayTexture;
+import net.minecraft.util.ARGB;
 
-import java.nio.FloatBuffer;
-import java.util.ArrayList;
-import java.util.List;
+import java.nio.ByteBuffer;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 public class VBO {
-    private static final List<VBO> vbos = new ArrayList<>();
+    private static final Set<VBO> vbos = new HashSet<>();
+    private static final ExecutorService pool = new ThreadPoolExecutor(0, Runtime.getRuntime().availableProcessors(),
+            5L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), runnable -> {
+                Thread thread = new Thread(runnable, "UMC-VertexBufferLoader");
+                thread.setPriority(Thread.MIN_PRIORITY);
+                return thread;
+            });
+
     public static void registerClientEvents() {
-        // free unused textures
         ClientEvents.TICK.subscribe(() -> {
-            synchronized (vbos) {
-                for (VBO vbo : vbos) {
-                    if (vbo.vbo != -1 && System.currentTimeMillis() - vbo.lastUsed > 30 * 1000) {
-                        vbo.free();
-                    }
+            long cutoff = System.currentTimeMillis() - 30_000;
+            vbos.removeIf(vbo -> {
+                if (vbo.lastUsed >= cutoff) {
+                    return false;
                 }
-            }
+                vbo.releaseGeometry();
+                return true;
+            });
         });
     }
 
     private final Supplier<VertexBuffer> buffer;
     private final Consumer<RenderState> settings;
-
-    private int vao;
-    private int vbo;
-    private int length;
+    private Future<VertexBuffer> loader;
+    private Geometry geometry;
     private long lastUsed;
-    private VertexBuffer vbInfo;
-
-    private static final ExecutorService pool = new ThreadPoolExecutor(0, Runtime.getRuntime().availableProcessors(),
-            5L, TimeUnit.SECONDS,
-            new LinkedBlockingQueue<>(),
-            runnable -> {
-                Thread thread = new Thread(runnable);
-                thread.setName("UMC-VertexBufferLoader");
-                thread.setPriority(Thread.MIN_PRIORITY);
-                return thread;
-            });
-    private Future<FloatBuffer> loader = null;
 
     public VBO(Supplier<VertexBuffer> buffer, Consumer<RenderState> settings) {
         this.buffer = buffer;
-        this.vao = -1;
-        this.vbo = -1;
         this.settings = settings;
+    }
 
-        synchronized (vbos) {
-            vbos.add(this);
+    private Geometry load(boolean wait) {
+        RenderSystem.assertOnRenderThread();
+        lastUsed = System.currentTimeMillis();
+        vbos.add(this);
+        if (geometry == null) {
+            if (loader == null) {
+                loader = pool.submit(buffer::get);
+            }
+            if (wait || loader.isDone()) {
+                try {
+                    geometry = new Geometry(Objects.requireNonNull(loader.get(), "Missing VBO data"));
+                    loader = null;
+                } catch (ExecutionException e) {
+                    loader = null;
+                    throw new IllegalStateException("Cannot load VBO", e.getCause());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Interrupted while loading VBO", e);
+                }
+            }
+        }
+        return geometry;
+    }
+
+    // Iris' BufferBuilder fills these IDs, tangents and mid-UVs at vertex emission time.
+    // Keep references to its optional classes inside a holder that only runs when Iris is loaded.
+    private record IrisIds(int entity, int blockEntity, int item) {
+        private static IrisIds capture() {
+            if (!net.irisshaders.iris.vertices.ImmediateState.isRenderingLevel
+                    || net.irisshaders.iris.vertices.ImmediateState.skipExtension.get()
+                    || !net.irisshaders.iris.Iris.isPackInUseQuick()) {
+                return null;
+            }
+            var captured = net.irisshaders.iris.uniforms.CapturedRenderingState.INSTANCE;
+            return new IrisIds(captured.getCurrentRenderedEntity(), captured.getCurrentRenderedBlockEntity(),
+                    captured.getCurrentRenderedItem());
+        }
+
+        private int offset(VertexFormat format) {
+            return format.getOffset(net.irisshaders.iris.vertices.IrisVertexFormats.ENTITY_ID_ELEMENT);
+        }
+
+        private void write(ByteBuffer data, int offset) {
+            data.putShort(offset, (short) entity);
+            data.putShort(offset + 2, (short) blockEntity);
+            data.putShort(offset + 4, (short) item);
         }
     }
 
-    private void init() {
-        if (loader != null) {
-            if (loader.isDone()) {
-                try {
-                    int oldVao = GL32.glGetInteger(GL32.GL_VERTEX_ARRAY_BUFFER_BINDING);// TODO this should be GL32
-                    int oldVbo = GL32.glGetInteger(GL32.GL_ARRAY_BUFFER_BINDING);
+    private record Attributes(int light, IrisIds iris) {}
 
-                    vao = GL32.glGenVertexArrays();
-                    GL32.glBindVertexArray(vao);
-                    vbo = GL32.glGenBuffers();
-                    GL32.glBindBuffer(GL32.GL_ARRAY_BUFFER, vbo);
-                    GL32.glBufferData(GL32.GL_ARRAY_BUFFER, loader.get(), GL32.GL_STATIC_DRAW);
+    private static class Geometry {
+        private final int vertexCount;
+        private VertexBuffer source;
+        private final Upload vanilla = new Upload();
+        private final Upload extended = new Upload();
 
-                    GL32.glBindVertexArray(oldVao);
-                    GL32.glBindBuffer(GL32.GL_ARRAY_BUFFER, oldVbo);
-                } catch (InterruptedException | ExecutionException e) {
-                    throw new RuntimeException("Cannot create VBO: ", e);
+        private Geometry(VertexBuffer source) {
+            this.vertexCount = source.data.length / source.stride;
+            this.source = source;
+        }
+
+        private void draw(RenderState state, int first, int count) {
+            Objects.checkFromIndexSize(first, count, vertexCount);
+            IrisIds ids = ShaderHelper.isIrisInstalled() ? IrisIds.capture() : null;
+            Upload upload = ids == null ? vanilla : extended;
+            Attributes attributes = new Attributes(RenderContext.packedLight(state), ids);
+            if (upload.vertices == null) {
+                upload.bake(source, vertexCount, attributes);
+                if (vanilla.vertices != null && (!ShaderHelper.isIrisInstalled() || extended.vertices != null)) {
+                    source = null;
                 }
-                loader = null;
             }
-        } else {
-            // Start thread
-            loader = pool.submit(() -> {
-                VertexBuffer vb = buffer.get();
-                this.length = vb.data.length / (vb.stride);
-                this.vbInfo = new VertexBuffer(0, vb.hasNormals);
-                FloatBuffer buffer = BufferUtils.createFloatBuffer(vb.data.length);
-                buffer.put(vb.data);
-                buffer.position(0);
-                return buffer;
-            });
+            upload.draw(state, first, count, attributes);
+        }
+    }
+
+    private static class Upload {
+        private GpuBuffer vertices;
+        private ByteBufferBuilder bytes;
+        private MeshData mesh;
+        private VertexFormat format;
+        private final TreeRangeMap<Integer, Attributes> attributes = TreeRangeMap.create();
+
+        private void bake(VertexBuffer source, int vertexCount, Attributes initial) {
+            // Iris extends this builder on the render thread and computes each triangle's tangent/mid-UV.
+            bytes = new ByteBufferBuilder(Math.multiplyExact(vertexCount, DefaultVertexFormat.NEW_ENTITY.getVertexSize()));
+            try {
+                BufferBuilder builder = new BufferBuilder(bytes, VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.NEW_ENTITY);
+                emit(source, builder, initial.light());
+                mesh = builder.buildOrThrow();
+                format = mesh.drawState().format();
+                vertices = RenderSystem.getDevice().createBuffer(() -> "UMC model vertices",
+                        GpuBuffer.USAGE_VERTEX | GpuBuffer.USAGE_COPY_DST, mesh.vertexBuffer());
+                attributes.put(Range.closedOpen(0, vertexCount), initial);
+            } catch (RuntimeException | Error failure) {
+                close();
+                throw failure;
+            }
+        }
+
+        private void draw(RenderState state, int first, int count, Attributes required) {
+            Range<Integer> range = Range.closedOpen(first, first + count);
+            Map.Entry<Range<Integer>, Attributes> existing = attributes.getEntry(first);
+            if (existing == null || !existing.getKey().encloses(range) || !existing.getValue().equals(required)) {
+                int stride = format.getVertexSize();
+                ByteBuffer data = mesh.vertexBuffer();
+                int lightOffset = format.getOffset(VertexFormatElement.UV2);
+                int idOffset = required.iris() != null ? required.iris().offset(format) : -1;
+                int startByte = first * stride;
+                int endByte = (first + count) * stride;
+                for (int vertex = startByte; vertex < endByte; vertex += stride) {
+                    data.putShort(vertex + lightOffset, (short) required.light());
+                    data.putShort(vertex + lightOffset + 2, (short) (required.light() >>> 16));
+                    if (idOffset >= 0) {
+                        required.iris().write(data, vertex + idOffset);
+                    }
+                }
+                RenderSystem.getDevice().createCommandEncoder().writeToBuffer(
+                        vertices.slice(startByte, endByte - startByte), data.slice(startByte, endByte - startByte));
+                attributes.putCoalescing(range, required);
+            }
+            RenderContext.drawVbo(state, vertices, format, first, count);
+        }
+
+        private void close() {
+            if (vertices != null) {
+                vertices.close();
+                vertices = null;
+            }
+            if (mesh != null) {
+                mesh.close();
+                mesh = null;
+            }
+            if (bytes != null) {
+                bytes.close();
+                bytes = null;
+            }
+            attributes.clear();
+        }
+    }
+
+    private static void emit(VertexBuffer source, BufferBuilder builder, int light) {
+        float[] data = source.data;
+        for (int i = 0; i < data.length; i += source.stride) {
+            int color = i + source.colorOffset;
+            int uv = i + source.textureOffset;
+            int normal = i + source.normalOffset;
+            builder.addVertex(data[i], data[i + 1], data[i + 2],
+                    ARGB.colorFromFloat(data[color + 3], data[color], data[color + 1], data[color + 2]),
+                    data[uv], data[uv + 1], OverlayTexture.NO_OVERLAY, light,
+                    source.hasNormals ? data[normal] : 0, source.hasNormals ? data[normal + 1] : 1,
+                    source.hasNormals ? data[normal + 2] : 0);
         }
     }
 
@@ -109,171 +225,72 @@ public class VBO {
     }
 
     public class Binding implements With {
-        private final With restore;
-        private final RenderState state;
-
-        public boolean isLoaded() {
-            return vbo != -1;
-        }
-
+        private final Geometry boundGeometry;
+        private RenderState state;
 
         protected Binding(RenderState state, boolean wait) {
-            lastUsed = System.currentTimeMillis();
-
-            if (!isLoaded()) {
-                init();
-            }
-            RenderContext.checkError();
-            lastUsed = System.currentTimeMillis();
-
-            if (!wait) {
-                if (!isLoaded()) {
-                    restore = () -> {
-                    };
-                    this.state = null;
-                    return;
-                }
-            } else {
-                while (!isLoaded()) {
-                    init();
-                    try {
-                        Thread.sleep(1);
-                    } catch (InterruptedException e) {
-                        throw new RuntimeException(e);
-                    }
+            boundGeometry = load(wait || state.getStage().insideGui());
+            if (boundGeometry != null) {
+                this.state = state.clone();
+                settings.accept(this.state);
+                if (this.state.getStage() == RenderContext.Stage.GUI) {
+                    this.state.lightmap(0.9f, 0.9f).color(1, 1, 1, 1);
                 }
             }
+        }
 
-            settings.accept(state);
-            this.state = state;
-
-            RenderPipeline pipeline;
-
-            pipeline = switch (state.getStage()) {
-                //DirectDraw will set their shader respectively
-                case GUI -> RenderPipelines.GUI;
-                case ITEM_IN_WORLD, ITEM_SPRITE_TEX -> RenderPipelines.ENTITY_CUTOUT;
-                default -> ShaderHelper.isShaderPackEnabled()
-                           ? RenderPipelines.ENTITY_CUTOUT
-                           : RenderContext.UMC_CORE;
-            };
-            //Keep render target setting
-            int boundFBO = GlStateManager.getFrameBuffer(GL32.GL_DRAW_FRAMEBUFFER);
-            Minecraft.getInstance().gameRenderer.lightTexture().turnOnLightLayer();
-            GlStateManager._glBindFramebuffer(36160, boundFBO);
-
-            GL32.glBindVertexArray(vao);
-            GL32.glBindBuffer(GL32.GL_ARRAY_BUFFER, vbo);
-
-            int stride = vbInfo.stride * Float.BYTES;
-
-            //Could we have a better way?
-            if (state.stage == RenderContext.Stage.GUI) {
-                state.lightmap(0.9f, 0.9f)
-                     .color(1, 1, 1, 1);
-            }
-
-            List<VertexFormatElement> elements = pipeline.getVertexFormat().getElements();
-            for (int i = 0; i < elements.size(); i++) {
-                VertexFormatElement element = elements.get(i);
-                switch (element.usage()) {
-                    case POSITION -> {
-                        //element.setupBufferState(i, (long) vbInfo.vertexOffset * Float.BYTES, stride);
-                        GL32.glEnableVertexAttribArray(i);
-                        GL32.glVertexAttribPointer(i, 3, GL32.GL_FLOAT, false, stride, (long) vbInfo.vertexOffset * Float.BYTES);
-                    }
-                    case NORMAL -> {
-                        if (!vbInfo.hasNormals) continue;
-                        GL32.glEnableVertexAttribArray(i);
-                        GL32.glVertexAttribPointer(i, 3, GL32.GL_FLOAT, true, stride, (long) vbInfo.normalOffset * Float.BYTES);
-                    }
-                    case COLOR -> {
-                        GL32.glEnableVertexAttribArray(i);
-                        GL32.glVertexAttribPointer(i, 4, GL32.GL_FLOAT, true, stride, (long) vbInfo.colorOffset * Float.BYTES);
-                    }
-                    case UV -> {
-                        for (Map.Entry<String, VertexFormatElement> entry : pipeline.getVertexFormat().getElementMapping().entrySet()) {
-                            if (entry.getValue() == element) {
-                                switch (entry.getKey()) {
-                                    case "UV0" -> {
-                                        GL32.glEnableVertexAttribArray(i);
-                                        GL32.glVertexAttribPointer(i, 2, GL32.GL_FLOAT, false, stride, (long) vbInfo.textureOffset * Float.BYTES);
-                                    }
-                                    case "UV1" -> {
-                                        GL32.glDisableVertexAttribArray(i);
-                                        GL32.glVertexAttribI2i(i, 0, 10);
-                                    }
-                                    case "UV2" -> {
-                                        GL32.glDisableVertexAttribArray(i);
-                                        //240 means full bright
-                                        int x = RenderContext.FULL_BRIGHT;
-                                        int y = RenderContext.FULL_BRIGHT;
-                                        if (state.lightmap != null) {
-                                            x = (int) (state.lightmap[0] * RenderContext.FULL_BRIGHT);
-                                            y = (int) (state.lightmap[1] * RenderContext.FULL_BRIGHT);
-                                        }
-                                        GL32.glVertexAttribI2i(i, x, y);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    case GENERIC -> {
-                        for (Map.Entry<String, VertexFormatElement> entry : pipeline.getVertexFormat().getElementMapping().entrySet()) {
-                            // Iris fields for proper normal rendering
-                            if (entry.getValue() == element && "at_tangent".equals(entry.getKey())) {
-                                GL32.glDisableVertexAttribArray(i);
-                                GL32.glVertexAttrib4f(i, 1.0F, 0.0F, 0.0F, 1.0F);
-                            }
-                        }
-                    }
-                }
-            }
-            RenderContext.checkError();
-
-            this.restore = RenderContext.apply(state, pipeline).and(() -> {
-                RenderContext.checkError();
-                Minecraft.getInstance().gameRenderer.lightTexture().turnOffLightLayer();
-                RenderContext.checkError();
-            });
+        public boolean isLoaded() {
+            return state != null && geometry == boundGeometry;
         }
 
         @Override
         public void restore() {
-            restore.close();
+            state = null;
         }
 
         protected With push(Consumer<RenderState> mod) {
             if (!isLoaded()) {
                 return () -> {};
             }
-            RenderState state = this.state.clone();
-            mod.accept(state);
-            return RenderContext.apply(state);
+            RenderState previous = state;
+            RenderState nested = previous.clone();
+            mod.accept(nested);
+            state = nested;
+            return () -> state = previous;
         }
 
-        /**
-         * Draw the entire VB
-         */
-        public void draw() {
-            if (!isLoaded()) {
+        /** Draw a contiguous range in the original triangle vertex order. */
+        protected void drawRange(int first, int count) {
+            if (!isLoaded() || count == 0) {
                 return;
             }
-            GL32.glDrawArrays(GL32.GL_TRIANGLES, 0, length);
-            RenderContext.checkError();
+            boundGeometry.draw(state, first, count);
+        }
+
+        public void draw() {
+            if (isLoaded()) {
+                drawRange(0, boundGeometry.vertexCount);
+            }
         }
     }
 
-    /**
-     * Clear this VB from standard and GPU memory
-     */
-    public void free() {
-        synchronized (vbos) {
-            if (vbo != -1) {
-                GL32.glDeleteBuffers(vbo);
-                GL32.glDeleteVertexArrays(vao);
-                vbo = -1;
-            }
+    private void releaseGeometry() {
+        if (loader != null) {
+            loader.cancel(false);
+            loader = null;
         }
+        if (geometry != null) {
+            geometry.vanilla.close();
+            geometry.extended.close();
+            geometry = null;
+        }
+    }
+
+    /** Release the CPU copy and the persistent GPU buffers. A later binding can reload the model. */
+    public void free() {
+        Minecraft.getInstance().execute(() -> {
+            vbos.remove(this);
+            releaseGeometry();
+        });
     }
 }

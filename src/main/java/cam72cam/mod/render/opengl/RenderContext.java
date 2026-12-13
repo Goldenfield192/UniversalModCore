@@ -1,7 +1,6 @@
 package cam72cam.mod.render.opengl;
 
 import cam72cam.mod.ModCore;
-import cam72cam.mod.gui.helpers.GUIHelpers;
 import cam72cam.mod.util.With;
 import com.mojang.blaze3d.ProjectionType;
 import com.mojang.blaze3d.buffers.GpuBuffer;
@@ -11,6 +10,7 @@ import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.platform.DepthTestFunction;
 import com.mojang.blaze3d.platform.Lighting;
+import com.mojang.blaze3d.platform.Window;
 import com.mojang.blaze3d.systems.RenderPass;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.systems.ScissorState;
@@ -20,234 +20,242 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.*;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.resources.ResourceLocation;
-import org.jetbrains.annotations.ApiStatus;
+import net.neoforged.fml.ModList;
 import org.joml.Matrix4f;
 import org.joml.Vector4f;
 import org.lwjgl.opengl.GL32;
 
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
-import static cam72cam.mod.render.opengl.Texture.NO_TEXTURE;
-
 public class RenderContext {
-    //Lightmap UV coordinate for full bright
     public static final int FULL_BRIGHT = 240;
-    public static final MultiBufferSource.BufferSource IMMEDIATE = MultiBufferSource.immediate(new ByteBufferBuilder(16*1024));
+    public static final MultiBufferSource.BufferSource IMMEDIATE = MultiBufferSource.immediate(new ByteBufferBuilder(16 * 1024));
     public static final Supplier<String> UMC_DEBUG = () -> "UMC";
-    private static final PerspectiveProjectionMatrixBuffer projectionBuffer = new PerspectiveProjectionMatrixBuffer("umc");
 
-    //Modified from rendertype_entity_cutout, fix model normal
-    public static RenderPipeline UMC_CORE = RenderPipeline.builder(RenderPipelines.MATRICES_FOG_LIGHT_DIR_SNIPPET)
-            .withVertexShader(ResourceLocation.fromNamespaceAndPath(ModCore.MODID, "umc_core"))
-            .withFragmentShader(ResourceLocation.fromNamespaceAndPath(ModCore.MODID, "umc_core"))
-            .withSampler("Sampler0")
-            .withSampler("Sampler1")
-            .withSampler("Sampler2")
-            .withVertexFormat(DefaultVertexFormat.NEW_ENTITY, VertexFormat.Mode.QUADS)
-            .withLocation(ResourceLocation.fromNamespaceAndPath(ModCore.MODID, "umc_core"))
-            .build();
-
-    //More a holder than renderer for now
-    public static RenderType UMC_CORE_RT = RenderType.create("umc_core", 4194304, UMC_CORE,
-                                                             RenderType.CompositeState.builder().createCompositeState(false));
-
-    //Cache UMC_CORE variants derived from RenderState (pipeline state is immutable in 1.21.8)
-    private static final Map<PipelineKey, RenderPipeline> PIPELINE_CACHE = new HashMap<>();
+    // Iris' NeoForge pipeline builder inherits the entity/shadow shader classification from the parent.
+    private static final ResourceLocation SHADER = ResourceLocation.fromNamespaceAndPath(ModCore.MODID, "umc_core");
+    public static final RenderPipeline UMC_CORE = entityPipeline(RenderPipelines.ENTITY_CUTOUT, "entity");
+    private static final RenderPipeline UMC_TRANSLUCENT = entityPipeline(RenderPipelines.ENTITY_TRANSLUCENT, "entity_translucent");
+    public static final RenderType UMC_CORE_RT = RenderType.create("umc_core", 4194304, UMC_CORE,
+            RenderType.CompositeState.builder().createCompositeState(false));
+    private static final Map<PipelineKey, RenderPipeline> PIPELINES = new HashMap<>();
 
     public static float lastLightX;
     public static float lastLightY;
-
-    //Global renderer parameter applied through DynamicTransforms.ColorModulator (like the legacy
-    //RenderSystem.setShaderColor). Kept off the shader as a custom uniform for shader mod compatibility.
-    private static float[] colorModulator = {1, 1, 1, 1};
-
-    public static ThreadLocal<RenderState> currentState = new ThreadLocal<>();
-
-    private static final List<Runnable> deferredCall = new LinkedList<>();
+    public static final ThreadLocal<RenderState> currentState = new ThreadLocal<>();
+    private static Vector4f colorModulator = new Vector4f(1);
+    private static int light = LightTexture.FULL_BRIGHT;
+    private static final List<Runnable> deferredCall = new ArrayList<>();
 
     private RenderContext() {
     }
 
-    public static With apply(RenderState state) {
-        return apply(state, RenderPipelines.ENTITY_CUTOUT);
+    private static RenderPipeline entityPipeline(RenderPipeline base, String name) {
+        return base.toBuilder()
+                .withLocation(ResourceLocation.fromNamespaceAndPath(ModCore.MODID, name))
+                .withVertexShader(SHADER)
+                .withFragmentShader(SHADER)
+                .withVertexFormat(DefaultVertexFormat.NEW_ENTITY, VertexFormat.Mode.TRIANGLES)
+                .build();
     }
 
-    public static With apply(RenderState state, RenderPipeline basePipeline) {
-        RenderContext.checkError();
+    public static With apply(RenderState state) {
         List<Runnable> restore = new ArrayList<>();
 
         if (state.model_view != null) {
-            Matrix4f oldModelView = new Matrix4f(RenderSystem.getModelViewMatrix());
-            restore.add(() -> RenderSystem.getModelViewMatrix().set(oldModelView));
-            Matrix4f target = state.model_view.copy().transpose().convertToMoj();
-            RenderSystem.getModelViewMatrix().set(target);
+            Matrix4f previous = new Matrix4f(RenderSystem.getModelViewMatrix());
+            restore.add(() -> RenderSystem.getModelViewMatrix().set(previous));
+            RenderSystem.getModelViewMatrix().set(state.model_view.convertToMoj().transpose());
         }
 
         if (state.projection != null) {
-            RenderSystem.backupProjectionMatrix();
-            restore.add(RenderSystem::restoreProjectionMatrix);
-            Matrix4f target = state.projection.copy().transpose().convertToMoj();
-            RenderSystem.setProjectionMatrix(projectionBuffer.getBuffer(target), ProjectionType.PERSPECTIVE);
+            // Vanilla's backupProjectionMatrix has one slot. A nested sprite bake needs its own slice.
+            GpuBufferSlice previous = RenderSystem.getProjectionMatrixBuffer();
+            ProjectionType type = RenderSystem.getProjectionType();
+            PerspectiveProjectionMatrixBuffer projection = new PerspectiveProjectionMatrixBuffer("UMC");
+            restore.add(projection::close);
+            restore.add(() -> RenderSystem.setProjectionMatrix(previous, type));
+            RenderSystem.setProjectionMatrix(projection.getBuffer(state.projection.convertToMoj().transpose()), type);
         }
 
-        if (state.texture != null && state.texture != NO_TEXTURE) {
+        if (state.texture != null && state.texture != Texture.NO_TEXTURE) {
+            GpuTextureView previous = RenderSystem.getShaderTexture(0);
+            RenderState previousState = currentState.get();
+            GpuTextureView texture = state.texture.getTexView();
+            restore.add(() -> RenderSystem.setShaderTexture(0, previous));
+            With pbr = PBRTextures.bind(texture, state);
+            restore.add(pbr::close);
+            restore.add(() -> {
+                if (previousState == null) currentState.remove();
+                else currentState.set(previousState);
+            });
             currentState.set(state);
-            //Normal and Specular handled in mixin.feat.iris_pbr
-            GpuTextureView view = state.texture.getTexView();
-            currentState.remove();
-
-            GpuTextureView oldTexture = RenderSystem.getShaderTexture(0);
-            RenderSystem.setShaderTexture(0, view);
-            restore.add(() -> RenderSystem.setShaderTexture(0, oldTexture));
+            RenderSystem.setShaderTexture(0, texture);
         }
 
         if (state.color != null) {
-            float[] oldColor = colorModulator.clone();
-            colorModulator = state.color.clone();
-            restore.add(() -> colorModulator = oldColor);
+            Vector4f previous = colorModulator;
+            restore.add(() -> colorModulator = previous);
+            colorModulator = new Vector4f(state.color);
         }
 
         if (state.lightmap != null) {
-            //Our custom shader will handle vanilla emissive stuff
-            float oldX = state.stage == Stage.ENTITY ? lastLightX : 1;
-            float oldY = state.stage == Stage.ENTITY ? lastLightY : 1;
-            setupLightMap(UMC_CORE.getVertexFormat(), state.lightmap[0], state.lightmap[1]);
-            restore.add(() -> setupLightMap(UMC_CORE.getVertexFormat(), oldX, oldY));
+            int previous = light;
+            restore.add(() -> light = previous);
+            light = packedLight(state);
         }
+        if (state.scissor_test != null) {
+            ScissorState old = RenderSystem.getScissorStateForRenderTypeDraws();
+            if (old.enabled()) {
+                int x = old.x(), y = old.y(), w = old.width(), h = old.height();
+                restore.add(() -> RenderSystem.enableScissorForRenderTypeDraws(x, y, w, h));
+            } else {
+                restore.add(RenderSystem::disableScissorForRenderTypeDraws);
+            }
+            if (!state.scissor_test) {
+                RenderSystem.disableScissorForRenderTypeDraws();
+            } else if (state.scissor_range != null) {
+                Window window = Minecraft.getInstance().getWindow();
+                int scale = window.getGuiScale();
 
-        if (state.scissor_test != null && state.scissor_test && state.scissor_range != null) {
-            int scaleFactor = Minecraft.getInstance().getWindow().getGuiScale();
-            int screenHeight = GUIHelpers.getScreenHeight() * scaleFactor;
+                int x = (int) (state.scissor_range.getMinX() * scale);
+                int y = (int) (state.scissor_range.getMaxY() * scale);
+                int width = (int) (state.scissor_range.getWidth() * scale);
+                int height = (int) (state.scissor_range.getHeight() * scale);
 
-            int x = (int) state.scissor_range.getMinX() * scaleFactor;
-            int y = (int) state.scissor_range.getMinY() * scaleFactor;
-            int width = (int) state.scissor_range.getWidth() * scaleFactor;
-            int height = (int) state.scissor_range.getHeight() * scaleFactor;
-
-            //We set origin point at Top-Left corner but OpenGL takes Bottom-Left corner, so wraps y
-            RenderSystem.enableScissorForRenderTypeDraws(x, screenHeight - y - height, width, height);
-            restore.add(RenderSystem::disableScissorForRenderTypeDraws);
+                //We set origin point at Top-Left corner but OpenGL takes Bottom-Left corner, so wraps y
+                RenderSystem.enableScissorForRenderTypeDraws(x, window.getHeight() - y, width, height);
+            }
         }
 
         if (state.stage == Stage.ITEM_SPRITE_TEX) {
+            GpuBufferSlice previous = RenderSystem.getShaderLights();
+            restore.add(() -> RenderSystem.setShaderLights(previous));
             Minecraft.getInstance().gameRenderer.getLighting().setupFor(Lighting.Entry.ITEMS_3D);
         }
 
-        checkError();
-        return () -> restore.forEach(Runnable::run);
+        return () -> restore.reversed().forEach(Runnable::run);
     }
 
-    @ApiStatus.Internal
-    public static With applyAndDraw(MeshData data, RenderState state) {
-        With ctx = apply(state);
+    static int packedLight(RenderState state) {
+        if (state.lightmap == null) return light;
+        int block = (int) (Math.clamp(state.lightmap[0], 0, 1) * FULL_BRIGHT);
+        int sky = (int) (Math.clamp(state.lightmap[1], 0, 1) * FULL_BRIGHT);
+        return block | sky << 16;
+    }
 
-        if (RenderSystem.getShaderTexture(0) == null) {
-            RenderSystem.setShaderTexture(0, Minecraft.getInstance().getTextureManager()
-                                                              .getTexture(TextureAtlas.LOCATION_BLOCKS)
-                                                              .getTextureView());
+    static void drawVbo(RenderState state, GpuBuffer vertices, VertexFormat format, int firstVertex, int vertexCount) {
+        boolean translucent = state.blend != null && state.blend.enabled;
+        RenderPipeline base = switch (state.stage) {
+            case GUI -> RenderPipelines.GUI_TEXTURED;
+            case ITEM_IN_WORLD, ITEM_IN_GUI, ITEM_SPRITE_TEX ->
+                    translucent ? RenderPipelines.ENTITY_TRANSLUCENT : RenderPipelines.ENTITY_CUTOUT;
+            default -> translucent ? UMC_TRANSLUCENT : UMC_CORE;
+        };
+        RenderPipeline pipeline = pipeline(base, state, format, VertexFormat.Mode.TRIANGLES);
+        try (With ignored = apply(state)) {
+            drawPass(pipeline, state, vertices, pass -> pass.draw(firstVertex, vertexCount));
         }
-        Minecraft.getInstance().gameRenderer.lightTexture().turnOnLightLayer();
-        Minecraft.getInstance().gameRenderer.overlayTexture().setupOverlayColor();
+    }
 
-        RenderPipeline pipeline = getPipeline(state);
-
-        try {
-            //Global shader parameters (mapped in by apply())
-            GpuBufferSlice transforms = RenderSystem.getDynamicUniforms().writeTransform(
-                    RenderSystem.getModelViewMatrix(),
-                    new Vector4f(colorModulator[0], colorModulator[1], colorModulator[2], colorModulator[3]),
-                    RenderSystem.getModelOffset(),
-                    RenderSystem.getTextureMatrix(),
-                    RenderSystem.getShaderLineWidth());
-
-            VertexFormat format = pipeline.getVertexFormat();
-            GpuBuffer vertexBuffer = format.uploadImmediateVertexBuffer(data.vertexBuffer());
-
-            GpuBuffer indexBuffer;
-            VertexFormat.IndexType indexType;
-            if (data.indexBuffer() == null) {
-                RenderSystem.AutoStorageIndexBuffer sequential = RenderSystem.getSequentialBuffer(data.drawState().mode());
-                indexBuffer = sequential.getBuffer(data.drawState().indexCount());
-                indexType = sequential.type();
+    static void drawMesh(MeshData mesh, RenderState state, RenderPipeline base) {
+        try (mesh; With ignored = apply(state)) {
+            MeshData.DrawState draw = mesh.drawState();
+            RenderPipeline pipeline = pipeline(base, state, draw.format(), draw.mode());
+            GpuBuffer vertices = draw.format().uploadImmediateVertexBuffer(mesh.vertexBuffer());
+            GpuBuffer indices;
+            VertexFormat.IndexType type;
+            if (mesh.indexBuffer() == null) {
+                RenderSystem.AutoStorageIndexBuffer sequential = RenderSystem.getSequentialBuffer(draw.mode());
+                indices = sequential.getBuffer(draw.indexCount());
+                type = sequential.type();
             } else {
-                indexBuffer = format.uploadImmediateIndexBuffer(data.indexBuffer());
-                indexType = data.drawState().indexType();
+                indices = draw.format().uploadImmediateIndexBuffer(mesh.indexBuffer());
+                type = draw.indexType();
             }
-
-            RenderTarget target = Minecraft.getInstance().getMainRenderTarget();
-            GpuTextureView color = RenderSystem.outputColorTextureOverride != null
-                                   ? RenderSystem.outputColorTextureOverride
-                                   : target.getColorTextureView();
-            GpuTextureView depth = target.useDepth
-                                   ? (RenderSystem.outputDepthTextureOverride != null
-                                      ? RenderSystem.outputDepthTextureOverride
-                                      : target.getDepthTextureView())
-                                   : null;
-
-            try (RenderPass pass = RenderSystem.getDevice().createCommandEncoder()
-                                             .createRenderPass(UMC_DEBUG, color, OptionalInt.empty(), depth, OptionalDouble.empty())) {
-                pass.setPipeline(pipeline);
-
-                ScissorState scissor = RenderSystem.getScissorStateForRenderTypeDraws();
-                if (scissor.enabled()) {
-                    pass.enableScissor(scissor.x(), scissor.y(), scissor.width(), scissor.height());
-                }
-
-                RenderSystem.bindDefaultUniforms(pass);
-                pass.setUniform("DynamicTransforms", transforms);
-                pass.setVertexBuffer(0, vertexBuffer);
-
-                for (int i = 0; i < 12; i++) {
-                    GpuTextureView sampler = RenderSystem.getShaderTexture(i);
-                    if (sampler != null) {
-                        pass.bindSampler("Sampler" + i, sampler);
-                    }
-                }
-
-                pass.setIndexBuffer(indexBuffer, indexType);
-                pass.drawIndexed(0, 0, data.drawState().indexCount(), 1);
-            }
-        } finally {
-            Minecraft.getInstance().gameRenderer.overlayTexture().teardownOverlayColor();
-            Minecraft.getInstance().gameRenderer.lightTexture().turnOffLightLayer();
-            if (data != null) {
-                data.close();
-            }
-            checkError();
+            drawPass(pipeline, state, vertices, pass -> {
+                pass.setIndexBuffer(indices, type);
+                pass.drawIndexed(0, 0, draw.indexCount(), 1);
+            });
         }
-
-        return ctx;
     }
 
-    public static void applyBool(int opt, boolean currState) {
-        if (currState) {
-            GL32.glEnable(opt);
-        } else {
-            GL32.glDisable(opt);
+    private static void drawPass(RenderPipeline pipeline, RenderState state, GpuBuffer vertices, Consumer<RenderPass> draw) {
+        Minecraft mc = Minecraft.getInstance();
+        GpuBufferSlice transforms = RenderSystem.getDynamicUniforms().writeTransform(
+                RenderSystem.getModelViewMatrix(), colorModulator, RenderSystem.getModelOffset(),
+                RenderSystem.getTextureMatrix(), RenderSystem.getShaderLineWidth());
+        RenderTarget target = mc.getMainRenderTarget();
+        GpuTextureView color = RenderSystem.outputColorTextureOverride != null
+                ? RenderSystem.outputColorTextureOverride : target.getColorTextureView();
+        GpuTextureView depth = RenderSystem.outputDepthTextureOverride != null
+                ? RenderSystem.outputDepthTextureOverride : target.getDepthTextureView();
+
+        // Resolve textures before opening the pass. Texture loading can itself submit encoder commands.
+        GpuTextureView previousAlbedo = RenderSystem.getShaderTexture(0);
+        GpuTextureView albedo = previousAlbedo;
+        if (albedo == null && pipeline.getSamplers().contains("Sampler0")) {
+            albedo = Texture.getTexView(TextureAtlas.LOCATION_BLOCKS);
         }
+        GpuTextureView overlay = RenderSystem.getShaderTexture(1);
+        if (overlay == null && pipeline.getSamplers().contains("Sampler1")) {
+            try {
+                mc.gameRenderer.overlayTexture().setupOverlayColor();
+                overlay = RenderSystem.getShaderTexture(1);
+            } finally {
+                mc.gameRenderer.overlayTexture().teardownOverlayColor();
+            }
+        }
+
+        try (With blend = state.blend != null ? state.blend.applyConstantColor() : () -> {};
+             RenderPass pass = RenderSystem.getDevice().createCommandEncoder()
+                                           .createRenderPass(UMC_DEBUG, color, OptionalInt.empty(), depth, OptionalDouble.empty())) {
+            pass.setPipeline(pipeline);
+            ScissorState scissor = RenderSystem.getScissorStateForRenderTypeDraws();
+            if (scissor.enabled()) pass.enableScissor(scissor.x(), scissor.y(), scissor.width(), scissor.height());
+            RenderSystem.bindDefaultUniforms(pass);
+            pass.setUniform("DynamicTransforms", transforms);
+            pass.setVertexBuffer(0, vertices);
+            if (pipeline.getSamplers().contains("Sampler0")) pass.bindSampler("Sampler0", albedo);
+            if (pipeline.getSamplers().contains("Sampler1")) pass.bindSampler("Sampler1", overlay);
+            if (pipeline.getSamplers().contains("Sampler2")) pass.bindSampler("Sampler2", mc.gameRenderer.lightTexture().getTextureView());
+            draw.accept(pass);
+        }
+
+        // Iris mirrors the pass' Sampler0 into RenderSystem during draw, including our atlas fallback.
+        if (RenderSystem.getShaderTexture(0) != previousAlbedo) {
+            RenderSystem.setShaderTexture(0, previousAlbedo);
+        }
+    }
+
+    private record PipelineKey(RenderPipeline base, VertexFormat format, VertexFormat.Mode mode,
+                               DepthTestFunction depth, boolean cull, boolean depthWrite, BlendFunction blend) {}
+
+    private static RenderPipeline pipeline(RenderPipeline base, RenderState state, VertexFormat format, VertexFormat.Mode mode) {
+        DepthTestFunction depth = state.depth_test == null ? base.getDepthTestFunction() :
+                state.depth_test ? DepthTestFunction.LEQUAL_DEPTH_TEST : DepthTestFunction.NO_DEPTH_TEST;
+        boolean cull = state.cull_face != null ? state.cull_face : base.isCull();
+        boolean write = state.depth_mask != null ? state.depth_mask : base.isWriteDepth();
+        BlendFunction blend = state.blend != null ? state.blend.function : base.getBlendFunction().orElse(null);
+        if (base.getVertexFormat() == format && base.getVertexFormatMode() == mode && base.getDepthTestFunction() == depth
+                && base.isCull() == cull && base.isWriteDepth() == write && Objects.equals(base.getBlendFunction().orElse(null), blend)) {
+            return base;
+        }
+        PipelineKey key = new PipelineKey(base, format, mode, depth, cull, write, blend);
+        return PIPELINES.computeIfAbsent(key, k -> {
+            RenderPipeline.Builder builder = k.base.toBuilder()
+                    .withLocation(ResourceLocation.fromNamespaceAndPath(ModCore.MODID, "variant/" + PIPELINES.size()))
+                    .withVertexFormat(k.format, k.mode)
+                    .withDepthTestFunction(k.depth).withCull(k.cull).withDepthWrite(k.depthWrite);
+            return (k.blend == null ? builder.withoutBlend() : builder.withBlend(k.blend)).build();
+        });
     }
 
     public static void checkError() {
         int err = GL32.glGetError();
-        if (err != 0) {
-            ModCore.error("We broke something: %s", err);
-        }
-    }
-
-    private static void setupLightMap(VertexFormat format, float x, float y) {
-        List<VertexFormatElement> elements = format.getElements();
-        for (int i = 0; i < elements.size(); i++) {
-            VertexFormatElement element = elements.get(i);
-            if (element.usage() == VertexFormatElement.Usage.UV) {
-                for (Map.Entry<String, VertexFormatElement> entry : format.getElementMapping().entrySet()) {
-                    if (entry.getValue() == element && entry.getKey().equals("UV2")) {
-                        //240 means full bright
-                        GL32.glVertexAttribI2i(i, (int) (x * FULL_BRIGHT), (int) (y * FULL_BRIGHT));
-                    }
-                }
-            }
-        }
+        if (err != 0) ModCore.error("OpenGL error: %s", err);
     }
 
     public static void addDeferred(Runnable runnable) {
@@ -277,30 +285,10 @@ public class RenderContext {
         OVERLAY,      //Mouseover...
         OVERLAY_TEXT, //Name plates...
 
-        NONE
-    }
+        NONE;
 
-    private record PipelineKey(boolean depthTest, boolean cullFace, boolean depthMask, BlendFunction blend) {}
-
-    private static RenderPipeline getPipeline(RenderState state) {
-        boolean depthTest = state.depth_test == null || state.depth_test;
-        boolean cullFace = state.cull_face == null || state.cull_face;
-        boolean depthMask = state.depth_mask == null || state.depth_mask;
-        BlendFunction blend = state.blend != null && state.blend.enabled ? state.blend.function : null;
-
-        PipelineKey key = new PipelineKey(depthTest, cullFace, depthMask, blend);
-        return PIPELINE_CACHE.computeIfAbsent(key, k -> {
-            RenderPipeline.Builder builder = UMC_CORE.toBuilder()
-                    .withLocation(ResourceLocation.fromNamespaceAndPath(ModCore.MODID, ""))
-                    .withDepthTestFunction(k.depthTest() ? DepthTestFunction.LEQUAL_DEPTH_TEST : DepthTestFunction.NO_DEPTH_TEST)
-                    .withCull(k.cullFace())
-                    .withDepthWrite(k.depthMask());
-            if (k.blend() != null) {
-                builder.withBlend(k.blend());
-            } else {
-                builder.withoutBlend();
-            }
-            return builder.build();
-        });
+        public boolean insideGui() {
+            return this == ITEM_IN_GUI || this == ITEM_SPRITE_TEX;
+        }
     }
 }

@@ -326,6 +326,7 @@ public class OBJModel {
         }
 
         public void apply(RenderState state) {
+            boolean synchronous = wait || state.getStage().insideGui();
             if (OBJModel.this.textures.get(texName) == null) {
                 texName = ""; // Default
             }
@@ -334,7 +335,7 @@ public class OBJModel {
             if (tex == null) {
                 tex = OBJModel.this.textures.get(texName).get(defaultLodSize);
             }
-            if (wait) {
+            if (synchronous) {
                 state.texture(tex.synchronous(true));
             } else {
                 // Start load even if not loaded
@@ -367,7 +368,7 @@ public class OBJModel {
                 }
             }
             if (normTex != null) {
-                if (wait) {
+                if (synchronous) {
                     state.normals(normTex.synchronous(true));
                 } else {
                     normTex.getTexView();
@@ -395,7 +396,7 @@ public class OBJModel {
                 }
             }
             if (specTex != null) {
-                if (wait) {
+                if (synchronous) {
                     state.specular(specTex.synchronous(true));
                 } else {
                     specTex.getTexView();
