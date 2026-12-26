@@ -9,6 +9,7 @@ import cam72cam.mod.math.Vec3d;
 import cam72cam.mod.math.Vec3i;
 import cam72cam.mod.render.opengl.RenderContext;
 import cam72cam.mod.render.opengl.RenderState;
+import cam72cam.mod.render.font.Font;
 import cam72cam.mod.util.With;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.FontRenderer;
@@ -102,14 +103,17 @@ public class GlobalRender {
 
 
     /** Similar to drawNameplate */
-    public static void drawText(String str, RenderState state, Vec3d pos, float scale, float rotate)
-    {
+    public static void drawText(String str, RenderState state, Vec3d pos, float scale, float rotate) {
+        drawText(str, state, pos, scale, rotate, Font.Test);
+    }
+
+    public static void drawText(String str, RenderState state, Vec3d pos, float scale, float rotate, Font font) {
         RenderManager renderManager = Minecraft.getMinecraft().getRenderManager();
         float viewerYaw = renderManager.playerViewY + rotate;
         float viewerPitch = renderManager.playerViewX;
         boolean isThirdPersonFrontal = renderManager.options.thirdPersonView == 2;
 
-        FontRenderer fontRendererIn = Minecraft.getMinecraft().fontRenderer;
+        FontRenderer fontRendererIn = font.internal;
 
         state = state.clone()
                 .lighting(false)
@@ -128,9 +132,12 @@ public class GlobalRender {
     }
 
     /** Draws centered text (does not rotate towards player) */
-    public static void drawRawCenteredText(String str, RenderState state, int color)
-    {
-        FontRenderer fontRendererIn = Minecraft.getMinecraft().fontRenderer;
+    public static void drawRawCenteredText(String str, RenderState state, int color) {
+        drawRawCenteredText(str, state, color, Font.VANILLA);
+    }
+
+    public static void drawRawCenteredText(String str, RenderState state, int color, Font font) {
+        FontRenderer fontRendererIn = font.internal;
 
         state.color(1,1,1,1).alpha_test(true).stage(RenderContext.Stage.OVERLAY_TEXT);
 
@@ -140,9 +147,12 @@ public class GlobalRender {
     }
 
     /** Draws left-oriented text (does not rotate towards player) */
-    public static void drawRawLeftOrientedText(String str, RenderState state, int color)
-    {
-        FontRenderer fontRendererIn = Minecraft.getMinecraft().fontRenderer;
+    public static void drawRawLeftOrientedText(String str, RenderState state, int color) {
+        drawRawLeftOrientedText(str, state, color, Font.VANILLA);
+    }
+
+    public static void drawRawLeftOrientedText(String str, RenderState state, int color, Font font) {
+        FontRenderer fontRendererIn = font.internal;
 
         state.color(1,1,1,1).alpha_test(true);
         state.stage(RenderContext.Stage.OVERLAY_TEXT);
@@ -153,9 +163,12 @@ public class GlobalRender {
     }
 
     /** Draws right-oriented text (does not rotate towards player) */
-    public static void drawRawRightOrientedText(String str, RenderState state, int color)
-    {
-        FontRenderer fontRendererIn = Minecraft.getMinecraft().fontRenderer;
+    public static void drawRawRightOrientedText(String str, RenderState state, int color) {
+        drawRawRightOrientedText(str, state, color, Font.VANILLA);
+    }
+
+    public static void drawRawRightOrientedText(String str, RenderState state, int color, Font font) {
+        FontRenderer fontRendererIn = font.internal;
 
         state.color(1,1,1,1).alpha_test(true).stage(RenderContext.Stage.OVERLAY_TEXT);
 

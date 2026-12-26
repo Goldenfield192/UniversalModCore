@@ -4,15 +4,18 @@ import cam72cam.mod.MinecraftClient;
 import cam72cam.mod.ModCore;
 import cam72cam.mod.fluid.Fluid;
 import cam72cam.mod.item.ItemStack;
+import cam72cam.mod.render.font.TTFFontRenderer;
 import cam72cam.mod.text.PlayerMessage;
 import cam72cam.mod.util.With;
 import cam72cam.mod.render.opengl.BlendMode;
 import cam72cam.mod.render.opengl.RenderContext;
 import cam72cam.mod.render.opengl.RenderState;
 import cam72cam.mod.render.opengl.Texture;
+import cam72cam.mod.render.font.Font;
 import cam72cam.mod.resource.Identifier;
 import it.unimi.dsi.fastutil.objects.Object2ObjectArrayMap;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.FontRenderer;
 import net.minecraft.client.gui.Gui;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.renderer.GlStateManager;
@@ -129,29 +132,54 @@ public class GUIHelpers {
 
     /** Draw a shadowed string offset from the center of coords */
     public static void drawCenteredString(String text, int x, int y, int color) {
-        drawCenteredString(text, x, y, color, new Matrix4());
+        drawCenteredString(text, x, y, color, new Matrix4(), Font.VANILLA);
     }
+    public static void drawCenteredString(String text, int x, int y, int color, Font font) {
+        drawCenteredString(text, x, y, color, new Matrix4(), font);
+    }
+
     public static void drawCenteredString(String text, int x, int y, int color, Matrix4 matrix) {
-        drawString(text, x - Minecraft.getMinecraft().fontRenderer.getStringWidth(text) / 2, y, color, matrix);
+        drawCenteredString(text, x, y, color, matrix, Font.VANILLA);
+    }
+    public static void drawCenteredString(String text, int x, int y, int color, Matrix4 matrix, Font font) {
+        drawString(text, x - font.internal.getStringWidth(text) / 2, y, color, matrix, font);
     }
 
     /** Draw a left-aligned shadowed string */
     public static void drawString(String text, int x, int y, int color) {
-        drawString(text, x, y, color, new Matrix4());
+        drawString(text, x, y, color, new Matrix4(), Font.VANILLA);
     }
+    public static void drawString(String text, int x, int y, int color, Font font) {
+        drawString(text, x, y, color, new Matrix4(), font);
+    }
+
     public static void drawString(String text, int x, int y, int color, Matrix4 matrix) {
+        drawString(text, x, y, color, matrix, Font.VANILLA);
+    }
+    public static void drawString(String text, int x, int y, int color, Matrix4 matrix, Font font) {
+        FontRenderer fontRendererIn = font.internal;
+
         RenderState state = new RenderState().color(1, 1, 1, 1).alpha_test(true);
         state.model_view().multiply(matrix);
         state.stage(RenderContext.Stage.GUI);
+        if (fontRendererIn instanceof TTFFontRenderer) {
+            state.scale(0.5);
+        }
         try (With ctx = RenderContext.apply(state)) {
             GlStateManager.color(1, 1, 1, 0);
-            Minecraft.getMinecraft().fontRenderer.drawString(text, x, y, color);
+            fontRendererIn.drawString(text, x, y, color);
         }
     }
 
     /** Gat a string's internal width for further use */
     public static int getTextWidth(String text) {
-        return Minecraft.getMinecraft().fontRenderer.getStringWidth(text);
+        return getTextWidth(text, Font.VANILLA);
+    }
+
+    public static int getTextWidth(String text, Font font) {
+        int width = font.internal.getStringWidth(text);
+        if (font.internal instanceof TTFFontRenderer) return width / 4;
+        return width;
     }
 
     /** Screen Width in pixels (std coords) */
