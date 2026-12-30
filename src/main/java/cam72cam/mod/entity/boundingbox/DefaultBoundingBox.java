@@ -3,10 +3,12 @@ package cam72cam.mod.entity.boundingbox;
 import cam72cam.mod.math.Vec3d;
 import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.RayTraceResult;
+import org.jetbrains.annotations.ApiStatus;
 
 import java.util.Optional;
 
-/** Default implementation of IBoundingBox, do not use directly! */
+/** Default implementation of IBoundingBox */
+@ApiStatus.Internal
 public class DefaultBoundingBox implements IBoundingBox {
     public final AxisAlignedBB internal;
     private Vec3d minCached;
@@ -62,29 +64,28 @@ public class DefaultBoundingBox implements IBoundingBox {
     }
 
     @Override
-    public Vec3d adjustMovement(IBoundingBox other, Vec3d velocity) {
-        AxisAlignedBB aabb = BoundingBox.from(other);
-        return new Vec3d(internal.calculateXOffset(aabb, velocity.x),
-                         internal.calculateYOffset(aabb, velocity.y),
-                         internal.calculateZOffset(aabb, velocity.z));
-    }
+    public CollisionResult adjustMovement(IBoundingBox other, Vec3d velocity) {
+        AxisAlignedBB current = BoundingBox.from(other);
+        double x = velocity.x;
+        double y = velocity.y;
+        double z = velocity.z;
+        boolean collidedY = false;
 
-    @Deprecated
-    @Override
-    public double calculateXOffset(IBoundingBox other, double offsetX) {
-        return internal.calculateXOffset(BoundingBox.from(other), offsetX);
-    }
+        if (y != 0.0D) {
+            double clampedY = internal.calculateYOffset(current, y);
+            collidedY = clampedY != y;
+            y = clampedY;
+            current = current.offset(0.0D, y, 0.0D);
+        }
+        if (x != 0.0D) {
+            x = internal.calculateXOffset(current, x);
+            current = current.offset(x, 0.0D, 0.0D);
+        }
+        if (z != 0.0D) {
+            z = internal.calculateZOffset(current, z);
+        }
 
-    @Deprecated
-    @Override
-    public double calculateYOffset(IBoundingBox other, double offsetY) {
-        return internal.calculateYOffset(BoundingBox.from(other), offsetY);
-    }
-
-    @Deprecated
-    @Override
-    public double calculateZOffset(IBoundingBox other, double offsetZ) {
-        return internal.calculateZOffset(BoundingBox.from(other), offsetZ);
+        return new CollisionResult(new Vec3d(x, y, z), collidedY && velocity.y < 0.0D);
     }
 
     @Override

@@ -62,21 +62,31 @@ public interface IBoundingBox {
     /** Move the BB by the given amount */
     IBoundingBox offset(Vec3d vec3d);
 
-    default Vec3d adjustMovement(IBoundingBox other, Vec3d velocity) {
-        return new Vec3d(calculateXOffset(other, velocity.x), calculateYOffset(other, velocity.y), calculateZOffset(other, velocity.z));
+    /**
+     * Resolve a movement against this box. Implementations that only know how to clip one
+     * axis at a time can keep using {@link #calculateXOffset}, {@link #calculateYOffset} and
+     * {@link #calculateZOffset}; the default implementation applies them in the same order
+     * as vanilla movement (Y, X, Z), moving the other box between axes.
+     */
+    CollisionResult adjustMovement(IBoundingBox other, Vec3d velocity);
+
+    /** Use {@link IBoundingBox#adjustMovement(IBoundingBox, Vec3d)} */
+    @Deprecated
+    default double calculateXOffset(IBoundingBox other, double offsetX) {
+        return adjustMovement(other, new Vec3d(offsetX, 0, 0)).motion.x;
     }
 
     /** Use {@link IBoundingBox#adjustMovement(IBoundingBox, Vec3d)} */
     @Deprecated
-    double calculateXOffset(IBoundingBox other, double offsetX);
+    default double calculateYOffset(IBoundingBox other, double offsetY) {
+        return adjustMovement(other, new Vec3d(0, offsetY, 0)).motion.y;
+    }
 
     /** Use {@link IBoundingBox#adjustMovement(IBoundingBox, Vec3d)} */
     @Deprecated
-    double calculateYOffset(IBoundingBox other, double offsetY);
-
-    /** Use {@link IBoundingBox#adjustMovement(IBoundingBox, Vec3d)} */
-    @Deprecated
-    double calculateZOffset(IBoundingBox other, double offsetZ);
+    default double calculateZOffset(IBoundingBox other, double offsetZ){
+        return adjustMovement(other, new Vec3d(0, 0, offsetZ)).motion.z;
+    }
 
     /** Does the AABB represented by these coords intersect this BB */
     boolean intersects(Vec3d min, Vec3d max);

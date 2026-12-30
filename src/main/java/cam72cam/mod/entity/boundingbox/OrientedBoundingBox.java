@@ -3,8 +3,12 @@ package cam72cam.mod.entity.boundingbox;
 import cam72cam.mod.math.Matrix3;
 import cam72cam.mod.math.Vec3d;
 
+import java.util.Optional;
+
 public class OrientedBoundingBox implements IBoundingBox, IOrientedBB {
     private static final double EPSILON = 1.0E-6;
+    /** Minimum upward component of a contact normal for that contact to count as ground. */
+    private static final double GROUND_NORMAL_Y = 0.5D;
 
     private final Vec3d center;
     /** Distance from {@link #center} to the negative face along each local axis. */
@@ -168,7 +172,7 @@ public class OrientedBoundingBox implements IBoundingBox, IOrientedBB {
     // ------------------------------------------------------------------
 
     @Override
-    public Vec3d adjustMovement(IBoundingBox other, Vec3d velocity) {
+    public CollisionResult adjustMovement(IBoundingBox other, Vec3d velocity) {
         //Other with velocity tries to move and this is obstacle, return corrected movement
         return resolveCollision(of(other), box(), velocity);
     }
@@ -190,7 +194,7 @@ public class OrientedBoundingBox implements IBoundingBox, IOrientedBB {
 
     /**
      * Resolve the movement of {@code moving} (displaced by {@code velocity}) against the
-     * static obstacle {@code obstacle}. Returns the adjusted displacement vector.
+     * static obstacle {@code obstacle}.
      *
      * <p>The velocity is first decomposed onto the obstacle's local axes, then each axis is
      * resolved sequentially with a binary search (like vanilla {@code calculateX/Y/ZOffset}).
@@ -199,11 +203,10 @@ public class OrientedBoundingBox implements IBoundingBox, IOrientedBB {
      * clamped to between {@code 0} and the input component, so it never reverses direction
      * or exceeds the requested movement.</p>
      */
-    private static Vec3d resolveCollision(Box moving, Box obstacle, Vec3d velocity) {
-        // Fixme bad movement
+    private static CollisionResult resolveCollision(Box moving, Box obstacle, Vec3d velocity) {
         // Fast path: the destination is fully clear.
         if (!intersects(moving, obstacle, velocity.x, velocity.y, velocity.z)) {
-            return velocity;
+            return new CollisionResult(velocity, false);
         }
         // Obstacle's local axes (columns of its rotation matrix).
         Vec3d oRight = new Vec3d(obstacle.rx, obstacle.ry, obstacle.rz);
@@ -214,15 +217,32 @@ public class OrientedBoundingBox implements IBoundingBox, IOrientedBB {
         double vLx = oRight.dotProduct(velocity);
         double vLy = oUp.dotProduct(velocity);
         double vLz = oForward.dotProduct(velocity);
+        boolean grounded = false;
 
         // Resolve each local axis, accumulating world-space displacement.
         double x = binarySearch(moving, obstacle, vLx, oRight, Vec3d.ZERO);
+        grounded |= isGroundContact(vLx, x, oRight);
         Vec3d afterX = oRight.scale(x);
         double y = binarySearch(moving, obstacle, vLy, oUp, afterX);
+        grounded |= isGroundContact(vLy, y, oUp);
         Vec3d afterY = afterX.add(oUp.scale(y));
         double z = binarySearch(moving, obstacle, vLz, oForward, afterY);
+        grounded |= isGroundContact(vLz, z, oForward);
 
-        return afterY.add(oForward.scale(z));
+        return new CollisionResult(afterY.add(oForward.scale(z)), grounded);
+    }
+
+    /**
+     * Test whether clamping one obstacle-local axis produced an upward-facing contact.
+     * The contact normal points against the requested local movement, i.e. from the
+     * obstacle towards the moving box.
+     */
+    private static boolean isGroundContact(double requested, double resolved, Vec3d localAxis) {
+        if (requested == 0.0D || Math.abs(requested - resolved) <= EPSILON) {
+            return false;
+        }
+        double normalY = -Math.signum(requested) * localAxis.y;
+        return normalY >= GROUND_NORMAL_Y;
     }
 
     /**
@@ -295,7 +315,7 @@ public class OrientedBoundingBox implements IBoundingBox, IOrientedBB {
      * asymmetric slab bounds [-extentNeg, +extentPos] on each local axis.
      */
     @Override
-    public boolean intersectsSegment(Vec3d start, Vec3d end) {
+    public Optional<Vec3d> intersectsSegment(Vec3d start, Vec3d end) {
         Vec3d ls = toLocal(start);
         Vec3d le = toLocal(end);
         double dx = le.x - ls.x;
@@ -307,7 +327,7 @@ public class OrientedBoundingBox implements IBoundingBox, IOrientedBB {
 
         // X slab: box spans [-extentNeg.x, +extentPos.x] in local space
         if (Math.abs(dx) < EPSILON) {
-            if (ls.x < -extentNeg.x || ls.x > extentPos.x) return false;
+            if (ls.x < -extentNeg.x || ls.x > extentPos.x) return Optional.empty();
         } else {
             double ood = 1.0 / dx;
             double t1 = (-extentNeg.x - ls.x) * ood;
@@ -315,12 +335,12 @@ public class OrientedBoundingBox implements IBoundingBox, IOrientedBB {
             if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; }
             tMin = Math.max(tMin, t1);
             tMax = Math.min(tMax, t2);
-            if (tMin > tMax) return false;
+            if (tMin > tMax) return Optional.empty();
         }
 
         // Y slab
         if (Math.abs(dy) < EPSILON) {
-            if (ls.y < -extentNeg.y || ls.y > extentPos.y) return false;
+            if (ls.y < -extentNeg.y || ls.y > extentPos.y) return Optional.empty();
         } else {
             double ood = 1.0 / dy;
             double t1 = (-extentNeg.y - ls.y) * ood;
@@ -328,12 +348,12 @@ public class OrientedBoundingBox implements IBoundingBox, IOrientedBB {
             if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; }
             tMin = Math.max(tMin, t1);
             tMax = Math.min(tMax, t2);
-            if (tMin > tMax) return false;
+            if (tMin > tMax) return Optional.empty();
         }
 
         // Z slab
         if (Math.abs(dz) < EPSILON) {
-            return !(ls.z < -extentNeg.z) && !(ls.z > extentPos.z);
+            if (ls.z < -extentNeg.z || ls.z > extentPos.z) return Optional.empty();
         } else {
             double ood = 1.0 / dz;
             double t1 = (-extentNeg.z - ls.z) * ood;
@@ -341,8 +361,9 @@ public class OrientedBoundingBox implements IBoundingBox, IOrientedBB {
             if (t1 > t2) { double tmp = t1; t1 = t2; t2 = tmp; }
             tMin = Math.max(tMin, t1);
             tMax = Math.min(tMax, t2);
-            return !(tMin > tMax);
+            if (tMin > tMax) return Optional.empty();
         }
+        return Optional.of(start.add(end.subtract(start).scale(tMin)));
     }
 
     /** Transform a world-space point into the OBB local frame (rotation is orthonormal). */
