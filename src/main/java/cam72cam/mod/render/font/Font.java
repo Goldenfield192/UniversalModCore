@@ -16,8 +16,8 @@ public final class Font {
     static {
         // The renderer isn't registered with vanilla's reload listeners, so follow UMC's reload event.
         ClientEvents.RELOAD.subscribe(() -> loaded.values().forEach(font -> {
-            if (font.internal instanceof TTFFontRenderer) {
-                ((TTFFontRenderer) font.internal).reload();
+            if (font.internal instanceof UMCFontRenderer) {
+                ((UMCFontRenderer) font.internal).reload();
             }
         }));
     }
@@ -41,7 +41,7 @@ public final class Font {
         Font font = loaded.get(loc);
         if (font == null) {
             Minecraft mc = Minecraft.getMinecraft();
-            font = new Font(new TTFFontRenderer(mc.gameSettings, mc.getTextureManager(), loc));
+            font = new Font(new UMCFontRenderer(mc.gameSettings, mc.getTextureManager(), loc.toString(), new TTFGlyphProvider(loc)));
             loaded.put(loc, font);
         }
         return font;

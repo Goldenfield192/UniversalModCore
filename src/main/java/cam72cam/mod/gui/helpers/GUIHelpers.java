@@ -4,7 +4,7 @@ import cam72cam.mod.MinecraftClient;
 import cam72cam.mod.ModCore;
 import cam72cam.mod.fluid.Fluid;
 import cam72cam.mod.item.ItemStack;
-import cam72cam.mod.render.font.TTFFontRenderer;
+import cam72cam.mod.render.font.UMCFontRenderer;
 import cam72cam.mod.text.PlayerMessage;
 import cam72cam.mod.util.With;
 import cam72cam.mod.render.opengl.BlendMode;
@@ -142,7 +142,7 @@ public class GUIHelpers {
         drawCenteredString(text, x, y, color, matrix, Font.VANILLA);
     }
     public static void drawCenteredString(String text, int x, int y, int color, Matrix4 matrix, Font font) {
-        drawString(text, x - font.internal.getStringWidth(text) / 2, y, color, matrix, font);
+        drawString(text, x - getTextWidth(text, font) / 2, y, color, matrix, font);
     }
 
     /** Draw a left-aligned shadowed string */
@@ -162,7 +162,7 @@ public class GUIHelpers {
         RenderState state = new RenderState().color(1, 1, 1, 1).alpha_test(true);
         state.model_view().multiply(matrix);
         state.stage(RenderContext.Stage.GUI);
-        if (fontRendererIn instanceof TTFFontRenderer) {
+        if (fontRendererIn instanceof UMCFontRenderer) {
             state.scale(0.5);
         }
         try (With ctx = RenderContext.apply(state)) {
@@ -178,7 +178,7 @@ public class GUIHelpers {
 
     public static int getTextWidth(String text, Font font) {
         int width = font.internal.getStringWidth(text);
-        if (font.internal instanceof TTFFontRenderer) return width / 4;
+        if (font.internal instanceof UMCFontRenderer) return width / 2;
         return width;
     }
 
