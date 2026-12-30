@@ -11,7 +11,8 @@
   },
   "mixins": [
     "large_entity_collision.MixinVanillaWorld",
-    "vectorlized_collision.MixinEntity"
+    "vectorlized_collision.MixinEntity",
+    "server_only_ticker.MixinWorld"
   ],
   "client": [
     "global_renderer.MixinRenderGlobal",

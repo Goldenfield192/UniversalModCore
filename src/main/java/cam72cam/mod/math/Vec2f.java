@@ -1,9 +1,7 @@
-package cam72cam.mod.model.obj;
+package cam72cam.mod.math;
 
 public class Vec2f {
-
     public static final Vec2f ZERO = new Vec2f(0, 0);
-
     public final float x;
     public final float y;
 

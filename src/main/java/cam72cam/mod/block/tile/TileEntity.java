@@ -10,6 +10,7 @@ import cam72cam.mod.fluid.ITank;
 import cam72cam.mod.item.IInventory;
 import cam72cam.mod.math.Vec3i;
 import cam72cam.mod.resource.Identifier;
+import cam72cam.mod.resource.TransferContext;
 import cam72cam.mod.serialization.SerializationException;
 import cam72cam.mod.serialization.TagSerializer;
 import cam72cam.mod.util.Facing;
@@ -40,7 +41,7 @@ import java.util.function.Supplier;
 /**
  * TileEntity is an internal class that should only be extended when you need to implement
  * an interface.
- *
+ * <p>
  * If you need to create a standard tile entity and wound up here, take a look at BlockEntity instead.
  *
  * @see BlockEntity
@@ -132,7 +133,7 @@ public class TileEntity extends net.minecraft.tileentity.TileEntity {
 
     /**
      * So this get's called before readFromNBT and allows us to get a world object
-     *
+     * <p>
      * This allows us to set the world object and actually be in a position to load the instance
      */
     @Override
@@ -288,6 +289,11 @@ public class TileEntity extends net.minecraft.tileentity.TileEntity {
     }
 
     @Override
+    public boolean shouldRenderInPass(int pass) {
+        return getMaxRenderDistanceSquared() > 0 && super.shouldRenderInPass(pass);
+    }
+
+    @Override
     public boolean hasCapability(net.minecraftforge.common.capabilities.Capability<?> capability, @Nullable net.minecraft.util.EnumFacing facing) {
         //TODO more efficient
         return getCapability(capability, facing) != null;
@@ -342,14 +348,14 @@ public class TileEntity extends net.minecraft.tileentity.TileEntity {
 
                 @Override
                 public int fill(FluidStack resource, boolean doFill) {
-                    int res = target.fill(new cam72cam.mod.fluid.FluidStack(resource), !doFill);
+                    int res = target.fill(new cam72cam.mod.fluid.FluidStack(resource), TransferContext.of(!doFill));
                     return res;
                 }
 
                 @Nullable
                 @Override
                 public FluidStack drain(FluidStack resource, boolean doDrain) {
-                    return target.drain(new cam72cam.mod.fluid.FluidStack(resource), !doDrain).internal;
+                    return target.drain(new cam72cam.mod.fluid.FluidStack(resource), TransferContext.of(!doDrain)).internal;
                 }
 
                 @Nullable
@@ -358,7 +364,7 @@ public class TileEntity extends net.minecraft.tileentity.TileEntity {
                     if (target.getContents().internal == null) {
                         return null;
                     }
-                    return target.drain(new cam72cam.mod.fluid.FluidStack(new FluidStack(target.getContents().internal, maxDrain)), !doDrain).internal;
+                    return target.drain(new cam72cam.mod.fluid.FluidStack(new FluidStack(target.getContents().internal, maxDrain)), TransferContext.of(!doDrain)).internal;
                 }
             });
         }
@@ -387,13 +393,13 @@ public class TileEntity extends net.minecraft.tileentity.TileEntity {
                 @Nonnull
                 @Override
                 public ItemStack insertItem(int slot, @Nonnull ItemStack stack, boolean simulate) {
-                    return target.insert(slot, new cam72cam.mod.item.ItemStack(stack), simulate).internal;
+                    return target.insert(slot, new cam72cam.mod.item.ItemStack(stack), TransferContext.of(simulate)).internal;
                 }
 
                 @Nonnull
                 @Override
                 public ItemStack extractItem(int slot, int amount, boolean simulate) {
-                    return target.extract(slot, amount, simulate).internal;
+                    return target.extract(slot, amount, TransferContext.of(simulate)).internal;
                 }
 
                 @Override
@@ -410,12 +416,12 @@ public class TileEntity extends net.minecraft.tileentity.TileEntity {
             return CapabilityEnergy.ENERGY.cast(new IEnergyStorage() {
                 @Override
                 public int receiveEnergy(int maxReceive, boolean simulate) {
-                    return target.receive(maxReceive, simulate);
+                    return target.receive(maxReceive, TransferContext.of(simulate));
                 }
 
                 @Override
                 public int extractEnergy(int maxExtract, boolean simulate) {
-                    return target.extract(maxExtract, simulate);
+                    return target.extract(maxExtract, TransferContext.of(simulate));
                 }
 
                 @Override
